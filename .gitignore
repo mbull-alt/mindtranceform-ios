@@ -1,0 +1,25 @@
+# Signing credentials — NEVER commit these. Base64 versions go into GitHub
+# Secrets, not the repo. See README.md.
+*.p12
+*.key
+*.cer
+*.pem
+*.mobileprovision
+*.p8
+*.certSigningRequest
+*.p12.b64
+
+# CocoaPods — installed by the `pod install` CI step (Podfile.lock IS tracked
+# so pod versions stay reproducible; the Pods/ directory itself is not).
+src/Pods/
+
+# Xcode / build artifacts
+*.xcarchive
+build/
+DerivedData/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# macOS
+.DS_Store

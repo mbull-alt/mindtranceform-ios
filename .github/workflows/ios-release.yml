@@ -1,0 +1,145 @@
+name: iOS Release Build
+
+# Manual trigger only, deliberately — this pipeline uploads a real build to
+# App Store Connect. There is no "push to main" trigger at all (the original
+# spec suggested starting with push-to-main then switching to workflow_dispatch
+# once verified; since this is the very first verification run of the pipeline
+# itself, there's no reason to add the auto-trigger and then remove it).
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build-and-upload:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode version
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      # NOT in the original spec — the PWABuilder-generated project pulls in
+      # Firebase/Messaging via CocoaPods (Podfile at repo root), so the project
+      # must be opened as a .xcworkspace, not the raw .xcodeproj, and pods must
+      # be installed first or the archive step fails immediately with
+      # "framework not found".
+      - name: Install CocoaPods dependencies
+        run: pod install --repo-update
+        working-directory: src
+
+      - name: Import signing certificate and provisioning profile
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
+          PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
+          echo -n "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode -o $PP_PATH
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security import $CERTIFICATE_PATH -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security list-keychain -d user -s $KEYCHAIN_PATH
+
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles
+
+          # Extract the profile's UUID and registered Name — needed below for
+          # manual signing and for ExportOptions.plist. Avoids hardcoding
+          # either value anywhere in this repo, since both are only known
+          # once Mark actually creates the profile in the Apple Developer portal.
+          PROFILE_UUID=$(security cms -D -i $PP_PATH | plutil -extract UUID xml1 -o - - | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')
+          PROFILE_NAME=$(security cms -D -i $PP_PATH | plutil -extract Name xml1 -o - - | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')
+          echo "PROFILE_UUID=$PROFILE_UUID" >> $GITHUB_ENV
+          echo "PROFILE_NAME=$PROFILE_NAME" >> $GITHUB_ENV
+
+      - name: Generate ExportOptions.plist
+        run: |
+          cat > $RUNNER_TEMP/ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store</string>
+            <key>teamID</key>
+            <string>RD3QQN4BX7</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.mindtranceformapp.app.ios</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          PLIST
+
+      - name: Build archive
+        run: |
+          xcodebuild -workspace "src/Mind Tranceform.xcworkspace" \
+            -scheme "Mind Tranceform" \
+            -sdk iphoneos \
+            -configuration Release \
+            -archivePath $RUNNER_TEMP/MindTranceform.xcarchive \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            DEVELOPMENT_TEAM=RD3QQN4BX7 \
+            PROVISIONING_PROFILE="$PROFILE_UUID" \
+            archive
+
+      - name: Export IPA
+        run: |
+          xcodebuild -exportArchive \
+            -archivePath $RUNNER_TEMP/MindTranceform.xcarchive \
+            -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist \
+            -exportPath $RUNNER_TEMP/export
+
+      - name: Upload to App Store Connect
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_KEY_CONTENT }}
+        run: |
+          mkdir -p ~/private_keys
+          echo -n "$APP_STORE_CONNECT_KEY_CONTENT" | base64 --decode -o ~/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8
+
+          IPA_PATH="$RUNNER_TEMP/export/Mind Tranceform.ipa"
+          INFO_PLIST="$RUNNER_TEMP/export/Mind Tranceform.app/Info.plist"
+          BUNDLE_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO_PLIST")
+          MARKETING_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST")
+
+          # altool --upload-app is deprecated in current Xcode as of this writing
+          # (Apple's own man page: "[DEPRECATED use --upload-package instead]") —
+          # verified against Apple's current documentation 2026-08-27, not copied
+          # from the original spec, which predates this. --upload-package needs
+          # more explicit metadata than --upload-app did (apple-id/bundle-id/
+          # version strings below); --asc-public-id and --team-id are NOT required
+          # here since we're authenticating with an API key, not username/password.
+          #
+          # KNOWN RISK, report if this step fails: there are open fastlane issues
+          # (fastlane/fastlane #29743, #29698, #29574) describing altool/Xcode 26
+          # upload problems as of this writing. If --upload-package fails here,
+          # do not silently retry with a different tool — report the exact error.
+          # The documented fallback is `fastlane pilot upload` using the same API
+          # key, or manually dragging the .ipa into the Transporter app.
+          xcrun altool --upload-package "$IPA_PATH" \
+            --type ios \
+            --apple-id 6803661463 \
+            --bundle-id com.mindtranceformapp.app.ios \
+            --bundle-version "$BUNDLE_VERSION" \
+            --bundle-short-version-string "$MARKETING_VERSION" \
+            --apiKey "$APP_STORE_CONNECT_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+
+      - name: Clean up keychain
+        if: always()
+        run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db || true
