@@ -94,6 +94,7 @@ jobs:
             CODE_SIGN_IDENTITY="Apple Distribution" \
             DEVELOPMENT_TEAM=RD3QQN4BX7 \
             PROVISIONING_PROFILE="$PROFILE_UUID" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             archive
 
       - name: Export IPA
@@ -112,8 +113,13 @@ jobs:
           mkdir -p ~/private_keys
           echo -n "$APP_STORE_CONNECT_KEY_CONTENT" | base64 --decode -o ~/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8
 
-          IPA_PATH="$RUNNER_TEMP/export/Mind Tranceform.ipa"
-          INFO_PLIST="$RUNNER_TEMP/export/Mind Tranceform.app/Info.plist"
+          # PRODUCT_NAME is "MindTranceform" (no space), unlike the scheme/display
+          # name "Mind Tranceform" — a hardcoded "Mind Tranceform.ipa"/".app" path
+          # never matches the actual output. app-store exports also produce only
+          # the .ipa in the export dir, not an unpacked .app, so Info.plist has to
+          # come from the archive itself. Discover both instead of guessing names.
+          IPA_PATH=$(find "$RUNNER_TEMP/export" -name "*.ipa" -print -quit)
+          INFO_PLIST=$(find "$RUNNER_TEMP/MindTranceform.xcarchive/Products/Applications" -name "Info.plist" -print -quit)
           BUNDLE_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO_PLIST")
           MARKETING_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST")
 
