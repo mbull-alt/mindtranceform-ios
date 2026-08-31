@@ -118,8 +118,14 @@ jobs:
           # never matches the actual output. app-store exports also produce only
           # the .ipa in the export dir, not an unpacked .app, so Info.plist has to
           # come from the archive itself. Discover both instead of guessing names.
-          IPA_PATH=$(find "$RUNNER_TEMP/export" -name "*.ipa" -print -quit)
-          INFO_PLIST=$(find "$RUNNER_TEMP/MindTranceform.xcarchive/Products/Applications" -name "Info.plist" -print -quit)
+          # -maxdepth 2 on the archive search matters: Products/Applications also
+          # contains every embedded framework's own Info.plist (Frameworks/*.framework,
+          # since use_frameworks! is on) and each Firebase pod's privacy-manifest
+          # bundle Info.plist, nested deeper still — both real files that commonly
+          # lack CFBundleVersion. Without the depth limit, find can match one of
+          # those instead of the app's own <App>.app/Info.plist at depth 2.
+          IPA_PATH=$(find "$RUNNER_TEMP/export" -maxdepth 1 -name "*.ipa" -print -quit)
+          INFO_PLIST=$(find "$RUNNER_TEMP/MindTranceform.xcarchive/Products/Applications" -maxdepth 2 -name "Info.plist" -print -quit)
           BUNDLE_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO_PLIST")
           MARKETING_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST")
 
