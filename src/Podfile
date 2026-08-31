@@ -14,6 +14,15 @@ post_install do |installer|
   installer.pods_project.targets.each do |target|
     target.build_configurations.each do |config|
       config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+
+      # CI archives the app target with CODE_SIGN_STYLE=Manual and a specific
+      # provisioning profile. Without this, xcodebuild applies those same
+      # settings to every Pod target too, and none of them (FirebaseInstallations,
+      # nanopb, PromisesObjC, GoogleUtilities, GoogleDataTransport, FirebaseCore,
+      # FirebaseCoreInternal, FirebaseMessaging, Pods-Mind Tranceform) accept a
+      # manually-specified profile, so the archive step fails.
+      config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
+      config.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'
     end
   end
 end
